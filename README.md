@@ -5,10 +5,13 @@ A Node.js application designed to continuously generate various types of logs fo
 ## Features
 
 - **Multiple Log Formats**: JSON, plain text, and structured logging
-- **Three Log Types**:
+- **Four Log Types**:
   - Application logs (info, warning, error levels)
   - HTTP Access logs
   - Performance/Metrics logs
+  - Job logs (individual files per job)
+- **Job System**: Simulates background jobs with separate log files per job ID
+- **Automatic Log Rotation**: Keeps only the 50 most recent job logs
 - **Continuous Generation**: Automatically generates logs every 1 minute
 - **HTTP API**: Server with endpoints to trigger specific scenarios and exercise distributed tracing
 - **Systemd Service**: Runs as a background service on Ubuntu
@@ -18,11 +21,17 @@ A Node.js application designed to continuously generate various types of logs fo
 
 All logs are stored in `/opt/dynatrace-log-demo/logs/`:
 
+### Main Log Files
 - `application.json.log` - Application logs in JSON format
 - `application.txt.log` - Application logs in plain text format
 - `structured.log` - Structured business event logs (JSON)
 - `access.log` - HTTP access logs (Combined Log Format)
 - `performance.log` - Performance and metrics data (JSON)
+
+### Job Log Files
+- `jobs/job_*.log` - Individual job execution logs (one file per job)
+- Automatically rotated to keep only 50 most recent job logs
+- Each job log contains: job start, processing steps, warnings, and completion/failure
 
 ## Installation
 
@@ -34,19 +43,19 @@ All logs are stored in `/opt/dynatrace-log-demo/logs/`:
 
 ### Installation Steps
 
-1. Copy all files to your Ubuntu machine:
+1. Download project files
    ```bash
-   scp -r * user@your-ubuntu-machine:~/dynatrace-log-demo/
+   wget https://github.com/chrisjunkstore/log_demo_app_nodejs/archive/refs/heads/main.zip
    ```
 
-2. SSH into your Ubuntu machine:
+2. Unzip folder
    ```bash
-   ssh user@your-ubuntu-machine
+   unzip main.zip
    ```
 
 3. Navigate to the directory and run the installer:
    ```bash
-   cd ~/dynatrace-log-demo
+   cd log_demo_app_nodejs-main
    chmod +x install.sh
    sudo ./install.sh
    ```
@@ -132,6 +141,20 @@ curl -X POST http://localhost:3000/api/scenarios/business-event \
   -d '{"count": 10}'
 ```
 
+Generate background jobs (creates separate log file per job):
+```bash
+curl -X POST http://localhost:3000/api/scenarios/job \
+  -H "Content-Type: application/json" \
+  -d '{"count": 5}'
+```
+
+This will create 5 jobs, each with its own log file in `logs/jobs/`. Each job:
+- Has a unique job ID
+- Logs multiple processing steps (5-15 steps per job)
+- May include warnings during processing
+- Has a 15% chance of failure
+- Takes several seconds to complete
+
 ### Trace Testing Endpoints
 
 These endpoints are designed to exercise Dynatrace's Trace to Log functionality:
@@ -200,6 +223,39 @@ Use Dynatrace's log analysis features to:
 - Analyze error patterns
 - Correlate logs with traces and metrics
 
+### Working with Job Logs
+
+The job system creates individual log files for each background job:
+
+1. **View all job logs**:
+   ```bash
+   ls -lh /opt/dynatrace-log-demo/logs/jobs/
+   ```
+
+2. **Monitor a specific job**:
+   ```bash
+   tail -f /opt/dynatrace-log-demo/logs/jobs/job_*.log
+   ```
+
+3. **Check job statistics** via API:
+   ```bash
+   curl http://localhost:3000/api/stats | jq '.jobLogs'
+   ```
+
+Each job log file contains:
+- **Job metadata**: Job ID, type, and configuration
+- **Processing steps**: Progress updates with CPU/memory metrics
+- **Warnings**: Occasional warnings about slow queries or high resource usage
+- **Outcome**: Success or failure status with error details
+
+Job logs are automatically rotated when the count exceeds 50 files, removing the oldest logs first. This prevents disk space issues while maintaining recent history for analysis.
+
+**In Dynatrace**, you can:
+- Set up log patterns to detect failing jobs
+- Create alerts based on job failure rates
+- Analyze job duration trends
+- Correlate job logs with system metrics
+
 ## Customization
 
 ### Change Log Generation Interval
@@ -224,6 +280,18 @@ Environment=PORT=8080
 Then reload and restart:
 ```bash
 sudo systemctl daemon-reload
+sudo systemctl restart dynatrace-log-demo
+```
+
+### Customize Job Log Rotation
+
+Edit `/opt/dynatrace-log-demo/server.js` and modify:
+```javascript
+const MAX_JOB_LOG_FILES = 50; // Change this to keep more or fewer job logs
+```
+
+Then restart the service:
+```bash
 sudo systemctl restart dynatrace-log-demo
 ```
 

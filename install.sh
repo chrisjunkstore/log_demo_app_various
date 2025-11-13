@@ -19,6 +19,15 @@ INSTALL_DIR="/opt/$APP_NAME"
 SERVICE_FILE="$APP_NAME.service"
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Detect the user who invoked sudo (or use current user if not using sudo)
+if [ -n "$SUDO_USER" ]; then
+  RUN_USER="$SUDO_USER"
+else
+  RUN_USER="root"
+fi
+
+echo "Service will run as user: $RUN_USER"
+
 # Check if Node.js is installed
 echo "Checking for Node.js..."
 if ! command -v node &> /dev/null; then
@@ -52,15 +61,17 @@ npm install --production
 echo "Creating logs directory..."
 mkdir -p "$INSTALL_DIR/logs"
 
-echo "Setting ownership to ubuntu user..."
-if id "ubuntu" &>/dev/null; then
-  chown -R ubuntu:ubuntu "$INSTALL_DIR"
-else
-  echo "Warning: ubuntu user not found. You may need to modify the systemd service file."
-fi
+echo "Setting ownership to $RUN_USER user..."
+chown -R "$RUN_USER:$RUN_USER" "$INSTALL_DIR"
+
+echo "Setting proper permissions for logs directory..."
+chmod -R 755 "$INSTALL_DIR/logs"
 
 echo "Installing systemd service..."
 cp "$CURRENT_DIR/$SERVICE_FILE" "/etc/systemd/system/$SERVICE_FILE"
+
+echo "Updating service file to run as $RUN_USER..."
+sed -i "s/User=ubuntu/User=$RUN_USER/" "/etc/systemd/system/$SERVICE_FILE"
 
 echo "Reloading systemd daemon..."
 systemctl daemon-reload

@@ -16,6 +16,12 @@ if (!fs.existsSync(logsDir)) {
   fs.mkdirSync(logsDir);
 }
 
+// Create jobs logs directory for job-specific logs
+const jobLogsDir = path.join(logsDir, 'jobs');
+if (!fs.existsSync(jobLogsDir)) {
+  fs.mkdirSync(jobLogsDir);
+}
+
 // ======================
 // Logger Setup
 // ======================
@@ -81,6 +87,73 @@ const performanceLogger = createLogger({
 });
 
 // ======================
+// Job System Configuration
+// ======================
+
+const MAX_JOB_LOG_FILES = 50; // Maximum number of job log files to keep
+const jobLoggers = new Map(); // Cache of job loggers
+let jobCounter = 0;
+
+// Job log rotation - removes oldest job logs when limit is reached
+function rotateJobLogs() {
+  try {
+    const files = fs.readdirSync(jobLogsDir)
+      .filter(f => f.startsWith('job_') && f.endsWith('.log'))
+      .map(f => ({
+        name: f,
+        path: path.join(jobLogsDir, f),
+        mtime: fs.statSync(path.join(jobLogsDir, f)).mtime
+      }))
+      .sort((a, b) => a.mtime - b.mtime); // Sort by oldest first
+
+    // Remove oldest files if we exceed the limit
+    while (files.length >= MAX_JOB_LOG_FILES) {
+      const oldestFile = files.shift();
+      fs.unlinkSync(oldestFile.path);
+      console.log(`[Job Log Rotation] Removed old job log: ${oldestFile.name}`);
+    }
+  } catch (error) {
+    console.error('Error rotating job logs:', error);
+  }
+}
+
+// Create a logger for a specific job
+function createJobLogger(jobId) {
+  const logFilePath = path.join(jobLogsDir, `job_${jobId}.log`);
+
+  const jobLogger = createLogger({
+    level: 'info',
+    format: format.combine(
+      format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
+      format.json()
+    ),
+    transports: [
+      new transports.File({ filename: logFilePath })
+    ]
+  });
+
+  jobLoggers.set(jobId, jobLogger);
+  return jobLogger;
+}
+
+// Get or create a job logger
+function getJobLogger(jobId) {
+  if (jobLoggers.has(jobId)) {
+    return jobLoggers.get(jobId);
+  }
+  return createJobLogger(jobId);
+}
+
+// Cleanup a job logger (close file handles)
+function closeJobLogger(jobId) {
+  if (jobLoggers.has(jobId)) {
+    const logger = jobLoggers.get(jobId);
+    logger.close();
+    jobLoggers.delete(jobId);
+  }
+}
+
+// ======================
 // Log Generation Functions
 // ======================
 
@@ -96,6 +169,8 @@ const errorMessages = [
   'Service unavailable',
   'Memory allocation error'
 ];
+const jobTypes = ['ETL', 'DataSync', 'ReportGeneration', 'Backup', 'Migration', 'Analysis'];
+const jobStatuses = ['STARTED', 'PROCESSING', 'COMPLETED', 'FAILED'];
 
 function getRandomElement(array) {
   return array[Math.floor(Math.random() * array.length)];
@@ -171,11 +246,108 @@ function generateStructuredLogs() {
   console.log(`[${new Date().toISOString()}] Generated structured logs`);
 }
 
+// Generate job logs - simulates a background job with multiple log entries
+async function simulateJob(jobId, jobType) {
+  const jobLogger = getJobLogger(jobId);
+  const steps = getRandomNumber(5, 15); // Random number of steps
+  const shouldFail = Math.random() < 0.15; // 15% failure rate
+
+  try {
+    // Job started
+    jobLogger.info('Job started', {
+      jobId,
+      jobType,
+      status: 'STARTED',
+      totalSteps: steps
+    });
+
+    // Simulate job steps
+    for (let i = 1; i <= steps; i++) {
+      await new Promise(resolve => setTimeout(resolve, getRandomNumber(50, 200)));
+
+      const stepData = {
+        jobId,
+        jobType,
+        status: 'PROCESSING',
+        step: i,
+        totalSteps: steps,
+        progress: ((i / steps) * 100).toFixed(2),
+        processedRecords: getRandomNumber(100, 1000),
+        memoryUsage: (Math.random() * 100).toFixed(2),
+        cpuUsage: (Math.random() * 100).toFixed(2)
+      };
+
+      // Randomly add warnings
+      if (Math.random() < 0.2) {
+        jobLogger.warn('Step warning detected', {
+          ...stepData,
+          warning: getRandomElement(['Slow query', 'High memory usage', 'Retrying connection'])
+        });
+      } else {
+        jobLogger.info('Step completed', stepData);
+      }
+
+      // Fail mid-job if shouldFail is true
+      if (shouldFail && i === Math.floor(steps / 2)) {
+        throw new Error(getRandomElement(errorMessages));
+      }
+    }
+
+    // Job completed successfully
+    jobLogger.info('Job completed successfully', {
+      jobId,
+      jobType,
+      status: 'COMPLETED',
+      totalSteps: steps,
+      duration: getRandomNumber(1000, 5000) + 'ms'
+    });
+
+    return { status: 'COMPLETED', jobId };
+
+  } catch (error) {
+    // Job failed
+    jobLogger.error('Job failed', {
+      jobId,
+      jobType,
+      status: 'FAILED',
+      error: error.message,
+      failedAt: new Date().toISOString()
+    });
+
+    return { status: 'FAILED', jobId, error: error.message };
+
+  } finally {
+    // Close logger after a delay to ensure all logs are written
+    setTimeout(() => {
+      closeJobLogger(jobId);
+    }, 1000);
+  }
+}
+
+// Auto-generate jobs periodically
+function generateJobLogs() {
+  jobCounter++;
+  const jobId = `job_${Date.now()}_${String(jobCounter).padStart(4, '0')}`;
+  const jobType = getRandomElement(jobTypes);
+
+  // Rotate logs before creating a new job
+  rotateJobLogs();
+
+  // Run the job simulation
+  simulateJob(jobId, jobType).then(result => {
+    console.log(`[${new Date().toISOString()}] Job ${jobId} finished with status: ${result.status}`);
+  });
+
+  // Log to main application log
+  appLogger.info('New job created', { jobId, jobType });
+}
+
 // Combined log generation function
 function generateAllLogs() {
   generateApplicationLogs();
   generatePerformanceLogs();
   generateStructuredLogs();
+  generateJobLogs();
 }
 
 // ======================
@@ -242,6 +414,25 @@ app.post('/api/scenarios/:type', (req, res) => {
         generateStructuredLogs();
       }
       res.json({ status: 'success', message: `Generated ${count} business event logs` });
+      break;
+
+    case 'job':
+      const jobIds = [];
+      for (let i = 0; i < count; i++) {
+        jobCounter++;
+        const jobId = `job_${Date.now()}_${String(jobCounter).padStart(4, '0')}`;
+        const jobType = getRandomElement(jobTypes);
+        jobIds.push(jobId);
+
+        rotateJobLogs();
+        simulateJob(jobId, jobType);
+        appLogger.info('Manual job triggered', { jobId, jobType });
+      }
+      res.json({
+        status: 'success',
+        message: `Created ${count} job(s)`,
+        jobIds
+      });
       break;
 
     default:
@@ -336,16 +527,34 @@ app.get('/api/complex-operation', async (req, res) => {
 
 // Get log statistics
 app.get('/api/stats', (req, res) => {
-  const stats = {
-    timestamp: new Date().toISOString(),
-    logsDirectory: logsDir,
-    intervalMinutes: 1,
-    availableScenarios: ['error', 'warning', 'performance', 'business-event'],
-    logFiles: fs.readdirSync(logsDir).map(file => ({
+  const logFiles = fs.readdirSync(logsDir)
+    .filter(f => !fs.statSync(path.join(logsDir, f)).isDirectory())
+    .map(file => ({
       name: file,
       size: fs.statSync(path.join(logsDir, file)).size,
       modified: fs.statSync(path.join(logsDir, file)).mtime
-    }))
+    }));
+
+  const jobLogFiles = fs.readdirSync(jobLogsDir).map(file => ({
+    name: file,
+    size: fs.statSync(path.join(jobLogsDir, file)).size,
+    modified: fs.statSync(path.join(jobLogsDir, file)).mtime
+  }));
+
+  const stats = {
+    timestamp: new Date().toISOString(),
+    logsDirectory: logsDir,
+    jobLogsDirectory: jobLogsDir,
+    intervalMinutes: 1,
+    availableScenarios: ['error', 'warning', 'performance', 'business-event', 'job'],
+    logFiles,
+    jobLogs: {
+      directory: 'logs/jobs/',
+      count: jobLogFiles.length,
+      maxFiles: MAX_JOB_LOG_FILES,
+      files: jobLogFiles
+    },
+    jobCounter
   };
 
   res.json(stats);
@@ -382,11 +591,13 @@ app.listen(PORT, () => {
   console.log(`========================================`);
   console.log(`Server running on port ${PORT}`);
   console.log(`Logs directory: ${logsDir}`);
+  console.log(`Job logs directory: ${jobLogsDir}`);
   console.log(`Log generation interval: Every ${LOG_INTERVAL / 1000} seconds`);
+  console.log(`Max job log files: ${MAX_JOB_LOG_FILES}`);
   console.log(`\nAvailable endpoints:`);
   console.log(`  GET  /health`);
   console.log(`  POST /api/generate-logs`);
-  console.log(`  POST /api/scenarios/:type (error, warning, performance, business-event)`);
+  console.log(`  POST /api/scenarios/:type (error, warning, performance, business-event, job)`);
   console.log(`  GET  /api/slow-operation`);
   console.log(`  GET  /api/database-query`);
   console.log(`  GET  /api/complex-operation`);
