@@ -22,8 +22,8 @@ CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Check if Node.js is installed
 echo "Checking for Node.js..."
 if ! command -v node &> /dev/null; then
-  echo "Node.js is not installed. Installing Node.js..."
-  curl -fsSL https://deb.nodesource.com/setup_18.x | bash -
+  echo "Node.js is not installed. Installing Node.js 22.x LTS..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
 else
   echo "Node.js is already installed: $(node --version)"
