@@ -1,0 +1,23 @@
+{
+  "name": "dynatrace-log-demo-app",
+  "version": "1.0.0",
+  "description": "Node.js application for demonstrating Dynatrace log monitoring with continuous log generation",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "dynatrace",
+    "logging",
+    "monitoring",
+    "demo"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "winston": "^3.11.0",
+    "morgan": "^1.10.0"
+  }
+}
