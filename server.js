@@ -1,5 +1,4 @@
 const express = require('express');
-const morgan = require('morgan');
 const fs = require('fs');
 const path = require('path');
 const { createLogger, format, transports } = require('winston');
@@ -16,161 +15,41 @@ if (!fs.existsSync(logsDir)) {
   fs.mkdirSync(logsDir);
 }
 
-// Create jobs logs directory for job-specific logs
-const jobLogsDir = path.join(logsDir, 'jobs');
-if (!fs.existsSync(jobLogsDir)) {
-  fs.mkdirSync(jobLogsDir);
-}
+// Create subdirectories for different log types
+const logDirs = {
+  apache: path.join(logsDir, 'apache'),
+  nginx: path.join(logsDir, 'nginx'),
+  iis: path.join(logsDir, 'iis'),
+  syslog: path.join(logsDir, 'syslog')
+};
 
-// ======================
-// Logger Setup
-// ======================
-
-// 1. Application Logger (JSON format)
-const appLogger = createLogger({
-  level: 'info',
-  format: format.combine(
-    format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-    format.errors({ stack: true }),
-    format.json()
-  ),
-  transports: [
-    new transports.File({ filename: path.join(logsDir, 'application.json.log') }),
-    new transports.Console()
-  ]
-});
-
-// 2. Plain Text Logger
-const plainTextLogger = createLogger({
-  level: 'info',
-  format: format.combine(
-    format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-    format.printf(({ timestamp, level, message, ...meta }) => {
-      const metaStr = Object.keys(meta).length ? ` | ${JSON.stringify(meta)}` : '';
-      return `[${timestamp}] ${level.toUpperCase()}: ${message}${metaStr}`;
-    })
-  ),
-  transports: [
-    new transports.File({ filename: path.join(logsDir, 'application.txt.log') })
-  ]
-});
-
-// 3. Structured Logger (for business metrics)
-const structuredLogger = createLogger({
-  level: 'info',
-  format: format.combine(
-    format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-    format.json()
-  ),
-  transports: [
-    new transports.File({ filename: path.join(logsDir, 'structured.log') })
-  ]
-});
-
-// 4. HTTP Access Logger (Morgan)
-const accessLogStream = fs.createWriteStream(
-  path.join(logsDir, 'access.log'),
-  { flags: 'a' }
-);
-app.use(morgan('combined', { stream: accessLogStream }));
-
-// 5. Performance/Metrics Logger
-const performanceLogger = createLogger({
-  level: 'info',
-  format: format.combine(
-    format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-    format.json()
-  ),
-  transports: [
-    new transports.File({ filename: path.join(logsDir, 'performance.log') })
-  ]
-});
-
-// ======================
-// Job System Configuration
-// ======================
-
-const MAX_JOB_LOG_FILES = 50; // Maximum number of job log files to keep
-const jobLoggers = new Map(); // Cache of job loggers
-let jobCounter = 0;
-
-// Job log rotation - removes oldest job logs when limit is reached
-function rotateJobLogs() {
-  try {
-    const files = fs.readdirSync(jobLogsDir)
-      .filter(f => f.startsWith('job_') && f.endsWith('.log'))
-      .map(f => ({
-        name: f,
-        path: path.join(jobLogsDir, f),
-        mtime: fs.statSync(path.join(jobLogsDir, f)).mtime
-      }))
-      .sort((a, b) => a.mtime - b.mtime); // Sort by oldest first
-
-    // Remove oldest files if we exceed the limit
-    while (files.length >= MAX_JOB_LOG_FILES) {
-      const oldestFile = files.shift();
-      fs.unlinkSync(oldestFile.path);
-      console.log(`[Job Log Rotation] Removed old job log: ${oldestFile.name}`);
-    }
-  } catch (error) {
-    console.error('Error rotating job logs:', error);
+Object.values(logDirs).forEach(dir => {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir);
   }
-}
-
-// Create a logger for a specific job
-function createJobLogger(jobId) {
-  const logFilePath = path.join(jobLogsDir, `job_${jobId}.log`);
-
-  const jobLogger = createLogger({
-    level: 'info',
-    format: format.combine(
-      format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-      format.json()
-    ),
-    transports: [
-      new transports.File({ filename: logFilePath })
-    ]
-  });
-
-  jobLoggers.set(jobId, jobLogger);
-  return jobLogger;
-}
-
-// Get or create a job logger
-function getJobLogger(jobId) {
-  if (jobLoggers.has(jobId)) {
-    return jobLoggers.get(jobId);
-  }
-  return createJobLogger(jobId);
-}
-
-// Cleanup a job logger (close file handles)
-function closeJobLogger(jobId) {
-  if (jobLoggers.has(jobId)) {
-    const logger = jobLoggers.get(jobId);
-    logger.close();
-    jobLoggers.delete(jobId);
-  }
-}
+});
 
 // ======================
-// Log Generation Functions
+// Log Rotation Configuration
 // ======================
 
-// Sample data for realistic log generation
-const operations = ['userLogin', 'dataFetch', 'paymentProcess', 'fileUpload', 'reportGeneration'];
-const userIds = ['user001', 'user002', 'user003', 'user004', 'user005'];
-const statusCodes = [200, 201, 400, 404, 500, 503];
-const errorMessages = [
-  'Connection timeout',
-  'Database query failed',
-  'Invalid input parameters',
-  'Resource not found',
-  'Service unavailable',
-  'Memory allocation error'
-];
-const jobTypes = ['ETL', 'DataSync', 'ReportGeneration', 'Backup', 'Migration', 'Analysis'];
-const jobStatuses = ['STARTED', 'PROCESSING', 'COMPLETED', 'FAILED'];
+const MAX_LOG_SIZE_MB = 100; // Maximum log file size in MB
+const MAX_LOG_FILES = 5; // Maximum number of rotated log files to keep
+const MAX_LOG_SIZE_BYTES = MAX_LOG_SIZE_MB * 1024 * 1024;
+
+// Track active log streams
+let logStreams = {
+  apacheAccess: null,
+  apacheError: null,
+  nginxAccess: null,
+  nginxError: null,
+  iisAccess: null,
+  syslog: null
+};
+
+// ======================
+// Helper Functions
+// ======================
 
 function getRandomElement(array) {
   return array[Math.floor(Math.random() * array.length)];
@@ -180,174 +59,591 @@ function getRandomNumber(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-// Generate application logs
-function generateApplicationLogs() {
-  const logLevel = Math.random();
-  const operation = getRandomElement(operations);
-  const userId = getRandomElement(userIds);
-
-  if (logLevel < 0.7) {
-    // INFO - 70%
-    const message = `Operation ${operation} completed successfully`;
-    appLogger.info(message, { userId, operation, status: 'success' });
-    plainTextLogger.info(message, { userId, operation });
-  } else if (logLevel < 0.9) {
-    // WARNING - 20%
-    const message = `Operation ${operation} slow response detected`;
-    appLogger.warn(message, { userId, operation, responseTime: getRandomNumber(1000, 3000) });
-    plainTextLogger.warn(message, { userId, operation });
-  } else {
-    // ERROR - 10%
-    const errorMessage = getRandomElement(errorMessages);
-    const message = `Operation ${operation} failed: ${errorMessage}`;
-    appLogger.error(message, { userId, operation, error: errorMessage });
-    plainTextLogger.error(message, { userId, operation, error: errorMessage });
-  }
-
-  console.log(`[${new Date().toISOString()}] Generated application logs`);
+function getWeightedStatusCode() {
+  const rand = Math.random();
+  if (rand < 0.70) return 200;
+  if (rand < 0.85) return 304;
+  if (rand < 0.90) return 301;
+  if (rand < 0.94) return 404;
+  if (rand < 0.97) return 403;
+  if (rand < 0.99) return 500;
+  return 503;
 }
 
-// Generate performance/metrics logs
-function generatePerformanceLogs() {
-  const metrics = {
-    timestamp: new Date().toISOString(),
-    cpu_usage: (Math.random() * 100).toFixed(2),
-    memory_usage: (Math.random() * 100).toFixed(2),
-    disk_usage: (Math.random() * 100).toFixed(2),
-    active_connections: getRandomNumber(10, 100),
-    requests_per_minute: getRandomNumber(50, 500),
-    average_response_time: getRandomNumber(50, 500),
-    error_rate: (Math.random() * 5).toFixed(2)
-  };
+function formatDate(date = new Date()) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = months[date.getMonth()];
+  const year = date.getFullYear();
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
 
-  performanceLogger.info('Performance metrics collected', metrics);
-  console.log(`[${new Date().toISOString()}] Generated performance logs`);
+  return `${day}/${month}/${year}:${hours}:${minutes}:${seconds} +0000`;
 }
 
-// Generate structured business event logs
-function generateStructuredLogs() {
-  const event = {
-    timestamp: new Date().toISOString(),
-    eventType: 'BUSINESS_EVENT',
-    eventName: getRandomElement(operations),
-    userId: getRandomElement(userIds),
-    transactionId: `txn_${Date.now()}_${getRandomNumber(1000, 9999)}`,
-    amount: (Math.random() * 1000).toFixed(2),
-    currency: 'USD',
-    status: Math.random() > 0.1 ? 'SUCCESS' : 'FAILED',
-    metadata: {
-      source: 'web',
-      version: '1.0.0',
-      region: 'us-east-1'
-    }
-  };
+function formatNginxDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
 
-  structuredLogger.info('Business event logged', event);
-  console.log(`[${new Date().toISOString()}] Generated structured logs`);
+  return `${year}/${month}/${day} ${hours}:${minutes}:${seconds}`;
 }
 
-// Generate job logs - simulates a background job with multiple log entries
-async function simulateJob(jobId, jobType) {
-  const jobLogger = getJobLogger(jobId);
-  const steps = getRandomNumber(5, 15); // Random number of steps
-  const shouldFail = Math.random() < 0.15; // 15% failure rate
+function formatIISDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
 
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+function getIISDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+
+  return `${year}${month}${day}`;
+}
+
+function formatSyslogDate(date = new Date()) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const month = months[date.getMonth()];
+  const day = String(date.getDate()).padStart(2, ' ');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+
+  return `${month} ${day} ${hours}:${minutes}:${seconds}`;
+}
+
+// ======================
+// Log Rotation Functions
+// ======================
+
+function rotateLogFile(logPath, maxFiles) {
   try {
-    // Job started
-    jobLogger.info('Job started', {
-      jobId,
-      jobType,
-      status: 'STARTED',
-      totalSteps: steps
-    });
+    // Check if file exists and size
+    if (!fs.existsSync(logPath)) {
+      return false;
+    }
 
-    // Simulate job steps
-    for (let i = 1; i <= steps; i++) {
-      await new Promise(resolve => setTimeout(resolve, getRandomNumber(50, 200)));
+    const stats = fs.statSync(logPath);
+    if (stats.size < MAX_LOG_SIZE_BYTES) {
+      return false;
+    }
 
-      const stepData = {
-        jobId,
-        jobType,
-        status: 'PROCESSING',
-        step: i,
-        totalSteps: steps,
-        progress: ((i / steps) * 100).toFixed(2),
-        processedRecords: getRandomNumber(100, 1000),
-        memoryUsage: (Math.random() * 100).toFixed(2),
-        cpuUsage: (Math.random() * 100).toFixed(2)
-      };
+    console.log(`[LOG ROTATION] Rotating ${logPath} (size: ${(stats.size / 1024 / 1024).toFixed(2)} MB)`);
 
-      // Randomly add warnings
-      if (Math.random() < 0.2) {
-        jobLogger.warn('Step warning detected', {
-          ...stepData,
-          warning: getRandomElement(['Slow query', 'High memory usage', 'Retrying connection'])
-        });
-      } else {
-        jobLogger.info('Step completed', stepData);
-      }
+    // Remove oldest backup if we're at max
+    const oldestBackup = `${logPath}.${maxFiles}`;
+    if (fs.existsSync(oldestBackup)) {
+      fs.unlinkSync(oldestBackup);
+    }
 
-      // Fail mid-job if shouldFail is true
-      if (shouldFail && i === Math.floor(steps / 2)) {
-        throw new Error(getRandomElement(errorMessages));
+    // Shift existing backups
+    for (let i = maxFiles - 1; i >= 1; i--) {
+      const oldFile = `${logPath}.${i}`;
+      const newFile = `${logPath}.${i + 1}`;
+      if (fs.existsSync(oldFile)) {
+        fs.renameSync(oldFile, newFile);
       }
     }
 
-    // Job completed successfully
-    jobLogger.info('Job completed successfully', {
-      jobId,
-      jobType,
-      status: 'COMPLETED',
-      totalSteps: steps,
-      duration: getRandomNumber(1000, 5000) + 'ms'
-    });
+    // Rotate current log to .1
+    fs.renameSync(logPath, `${logPath}.1`);
 
-    return { status: 'COMPLETED', jobId };
-
+    return true;
   } catch (error) {
-    // Job failed
-    jobLogger.error('Job failed', {
-      jobId,
-      jobType,
-      status: 'FAILED',
-      error: error.message,
-      failedAt: new Date().toISOString()
-    });
-
-    return { status: 'FAILED', jobId, error: error.message };
-
-  } finally {
-    // Close logger after a delay to ensure all logs are written
-    setTimeout(() => {
-      closeJobLogger(jobId);
-    }, 1000);
+    console.error(`[LOG ROTATION] Error rotating ${logPath}:`, error.message);
+    return false;
   }
 }
 
-// Auto-generate jobs periodically
-function generateJobLogs() {
-  jobCounter++;
-  const jobId = `job_${Date.now()}_${String(jobCounter).padStart(4, '0')}`;
-  const jobType = getRandomElement(jobTypes);
+function createOrRotateStream(streamKey, logPath) {
+  // Close existing stream if it exists
+  if (logStreams[streamKey]) {
+    logStreams[streamKey].end();
+    logStreams[streamKey] = null;
+  }
 
-  // Rotate logs before creating a new job
-  rotateJobLogs();
+  // Check if rotation is needed
+  rotateLogFile(logPath, MAX_LOG_FILES);
 
-  // Run the job simulation
-  simulateJob(jobId, jobType).then(result => {
-    console.log(`[${new Date().toISOString()}] Job ${jobId} finished with status: ${result.status}`);
-  });
-
-  // Log to main application log
-  appLogger.info('New job created', { jobId, jobType });
+  // Create new stream
+  logStreams[streamKey] = fs.createWriteStream(logPath, { flags: 'a' });
+  return logStreams[streamKey];
 }
 
-// Combined log generation function
+// Initialize log streams
+function initializeLogStreams() {
+  logStreams.apacheAccess = createOrRotateStream(
+    'apacheAccess',
+    path.join(logDirs.apache, 'access.log')
+  );
+
+  logStreams.apacheError = createOrRotateStream(
+    'apacheError',
+    path.join(logDirs.apache, 'error.log')
+  );
+
+  logStreams.nginxAccess = createOrRotateStream(
+    'nginxAccess',
+    path.join(logDirs.nginx, 'access.log')
+  );
+
+  logStreams.nginxError = createOrRotateStream(
+    'nginxError',
+    path.join(logDirs.nginx, 'error.log')
+  );
+
+  logStreams.iisAccess = createOrRotateStream(
+    'iisAccess',
+    path.join(logDirs.iis, 'u_ex' + getIISDateString() + '.log')
+  );
+
+  logStreams.syslog = createOrRotateStream(
+    'syslog',
+    path.join(logDirs.syslog, 'messages.log')
+  );
+}
+
+// Initialize streams on startup
+initializeLogStreams();
+
+// Check for rotation every 5 minutes
+setInterval(() => {
+  console.log('[LOG ROTATION] Checking log files for rotation...');
+  initializeLogStreams();
+}, 5 * 60 * 1000); // 5 minutes
+
+// Application logger for internal use
+const appLogger = createLogger({
+  level: 'info',
+  format: format.combine(
+    format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
+    format.json()
+  ),
+  transports: [
+    new transports.Console()
+  ]
+});
+
+// ======================
+// Sample Data
+// ======================
+
+const ipAddresses = [
+  '192.168.1.100', '192.168.1.101', '10.0.0.50', '172.16.0.25',
+  '203.0.113.45', '198.51.100.78', '192.0.2.123'
+];
+
+const userAgents = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0',
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1',
+  'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.144 Mobile Safari/537.36'
+];
+
+const urls = [
+  '/', '/index.html', '/about.html', '/contact.html', '/products.html',
+  '/api/users', '/api/products', '/api/orders', '/login', '/dashboard',
+  '/images/logo.png', '/css/style.css', '/js/app.js', '/favicon.ico',
+  '/admin', '/search', '/cart', '/checkout'
+];
+
+const referers = [
+  '-', 'https://www.google.com/', 'https://www.bing.com/',
+  'https://example.com/', 'https://www.facebook.com/'
+];
+
+const httpMethods = ['GET', 'POST', 'PUT', 'DELETE', 'HEAD'];
+const protocols = ['HTTP/1.1', 'HTTP/1.0', 'HTTP/2.0'];
+
+// Syslog facilities and severities
+const syslogFacilities = {
+  firewall: 'FIREWALL',
+  router: 'ROUTER',
+  switch: 'SWITCH',
+  dhcp: 'DHCPD',
+  vpn: 'VPN'
+};
+
+const syslogSeverities = ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug'];
+
+const firewallActions = ['ACCEPT', 'DROP', 'REJECT'];
+const protocols_fw = ['TCP', 'UDP', 'ICMP', 'ESP'];
+
+// ======================
+// Helper Functions
+// ======================
+
+function getRandomElement(array) {
+  return array[Math.floor(Math.random() * array.length)];
+}
+
+function getRandomNumber(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function getWeightedStatusCode() {
+  const rand = Math.random();
+  if (rand < 0.70) return 200;
+  if (rand < 0.85) return 304;
+  if (rand < 0.90) return 301;
+  if (rand < 0.94) return 404;
+  if (rand < 0.97) return 403;
+  if (rand < 0.99) return 500;
+  return 503;
+}
+
+function formatDate(date = new Date()) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = months[date.getMonth()];
+  const year = date.getFullYear();
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+
+  return `${day}/${month}/${year}:${hours}:${minutes}:${seconds} +0000`;
+}
+
+function formatNginxDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+
+  return `${year}/${month}/${day} ${hours}:${minutes}:${seconds}`;
+}
+
+function formatIISDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+function getIISDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+
+  return `${year}${month}${day}`;
+}
+
+function formatSyslogDate(date = new Date()) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const month = months[date.getMonth()];
+  const day = String(date.getDate()).padStart(2, ' ');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+
+  return `${month} ${day} ${hours}:${minutes}:${seconds}`;
+}
+
+// ======================
+// Apache Log Generators
+// ======================
+
+function generateApacheAccessLog() {
+  const ip = getRandomElement(ipAddresses);
+  const method = getRandomElement(httpMethods);
+  const url = getRandomElement(urls);
+  const protocol = getRandomElement(protocols);
+  const statusCode = getWeightedStatusCode();
+  const bytes = statusCode === 200 ? getRandomNumber(500, 50000) :
+                statusCode === 304 ? 0 : getRandomNumber(200, 2000);
+  const referer = getRandomElement(referers);
+  const userAgent = getRandomElement(userAgents);
+  const timestamp = formatDate();
+
+  // Apache Combined Log Format
+  const logLine = `${ip} - - [${timestamp}] "${method} ${url} ${protocol}" ${statusCode} ${bytes} "${referer}" "${userAgent}"\n`;
+
+  logStreams.apacheAccess.write(logLine);
+}
+
+function generateApacheErrorLog() {
+  const errorMessages = [
+    'File does not exist',
+    'client denied by server configuration',
+    'script not found or unable to stat',
+    'Premature end of script headers',
+    'Invalid method in request',
+    'request failed: error reading the headers',
+    'Directory index forbidden by Options directive',
+    'Negotiation: discovered file(s) matching request'
+  ];
+
+  const levels = ['error', 'warn', 'notice', 'info'];
+  const level = getRandomElement(levels);
+  const message = getRandomElement(errorMessages);
+  const client = getRandomElement(ipAddresses);
+  const date = new Date();
+
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  const dayName = dayNames[date.getDay()];
+  const monthName = monthNames[date.getMonth()];
+  const day = String(date.getDate()).padStart(2, '0');
+  const year = date.getFullYear();
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+
+  const timestamp = `${dayName} ${monthName} ${day} ${hours}:${minutes}:${seconds}.${String(date.getMilliseconds()).padStart(6, '0')} ${year}`;
+
+  const logLine = `[${timestamp}] [${level}] [client ${client}] ${message}\n`;
+
+  logStreams.apacheError.write(logLine);
+}
+
+// ======================
+// Nginx Log Generators
+// ======================
+
+function generateNginxAccessLog() {
+  const ip = getRandomElement(ipAddresses);
+  const method = getRandomElement(httpMethods);
+  const url = getRandomElement(urls);
+  const protocol = getRandomElement(protocols);
+  const statusCode = getWeightedStatusCode();
+  const bytes = statusCode === 200 ? getRandomNumber(500, 50000) :
+                statusCode === 304 ? 0 : getRandomNumber(200, 2000);
+  const referer = getRandomElement(referers);
+  const userAgent = getRandomElement(userAgents);
+  const timestamp = formatNginxDate();
+  const requestTime = (Math.random() * 2).toFixed(3);
+
+  // Nginx Combined Log Format
+  const logLine = `${ip} - - [${timestamp}] "${method} ${url} ${protocol}" ${statusCode} ${bytes} "${referer}" "${userAgent}" ${requestTime}\n`;
+
+  logStreams.nginxAccess.write(logLine);
+}
+
+function generateNginxErrorLog() {
+  const errorMessages = [
+    'connect() failed (111: Connection refused) while connecting to upstream',
+    'upstream timed out (110: Connection timed out) while reading response header from upstream',
+    'no live upstreams while connecting to upstream',
+    'SSL_do_handshake() failed (SSL: error:14094410:SSL routines:ssl3_read_bytes:sslv3 alert handshake failure)',
+    'open() "/var/www/html/favicon.ico" failed (2: No such file or directory)',
+    'directory index of "/var/www/html/" is forbidden',
+    'limiting requests, excess: 5.123 by zone "one", client',
+    'access forbidden by rule, client'
+  ];
+
+  const levels = ['error', 'warn', 'notice', 'info', 'crit'];
+  const level = getRandomElement(levels);
+  const message = getRandomElement(errorMessages);
+  const client = getRandomElement(ipAddresses);
+  const timestamp = formatNginxDate();
+  const pid = getRandomNumber(1000, 9999);
+  const tid = getRandomNumber(1000, 9999);
+
+  const logLine = `${timestamp} [${level}] ${pid}#${tid}: *${getRandomNumber(1, 1000)} ${message}, client: ${client}, server: example.com, request: "GET ${getRandomElement(urls)} HTTP/1.1", host: "example.com"\n`;
+
+  logStreams.nginxError.write(logLine);
+}
+
+// ======================
+// IIS Log Generator
+// ======================
+
+function generateIISLog() {
+  const date = formatIISDate();
+  const ip = getRandomElement(ipAddresses);
+  const method = getRandomElement(httpMethods);
+  const url = getRandomElement(urls);
+  const query = Math.random() > 0.7 ? `id=${getRandomNumber(1, 1000)}` : '-';
+  const port = 80;
+  const username = '-';
+  const clientIP = getRandomElement(ipAddresses);
+  const userAgent = getRandomElement(userAgents);
+  const referer = getRandomElement(referers);
+  const statusCode = getWeightedStatusCode();
+  const substatus = 0;
+  const win32Status = 0;
+  const timeTaken = getRandomNumber(10, 5000);
+
+  // W3C Extended Log Format
+  const logLine = `${date} ${ip} ${method} ${url} ${query} ${port} ${username} ${clientIP} ${userAgent} ${referer} ${statusCode} ${substatus} ${win32Status} ${timeTaken}\n`;
+
+  logStreams.iisAccess.write(logLine);
+}
+
+// ======================
+// Syslog Generators
+// ======================
+
+function generateFirewallLog() {
+  const action = getRandomElement(firewallActions);
+  const srcIP = getRandomElement(ipAddresses);
+  const dstIP = getRandomElement(ipAddresses);
+  const protocol = getRandomElement(protocols_fw);
+  const srcPort = getRandomNumber(1024, 65535);
+  const dstPort = getRandomElement([22, 80, 443, 3389, 8080, 3306, 5432]);
+  const timestamp = formatSyslogDate();
+  const hostname = 'firewall-01';
+  const severity = action === 'DROP' ? 'warning' : 'info';
+
+  const logLine = `${timestamp} ${hostname} ${syslogFacilities.firewall}: ${severity}: ${action} ${protocol} ${srcIP}:${srcPort} -> ${dstIP}:${dstPort}\n`;
+
+  logStreams.syslog.write(logLine);
+}
+
+function generateRouterLog() {
+  const messages = [
+    'BGP-5-ADJCHANGE: neighbor 10.0.0.1 Up',
+    'BGP-5-ADJCHANGE: neighbor 10.0.0.1 Down',
+    'OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.2 on GigabitEthernet0/0 from LOADING to FULL',
+    'LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up',
+    'LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down',
+    'LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet0/1, changed state to up',
+    'SYS-5-CONFIG_I: Configured from console by admin on vty0',
+    'SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 192.168.1.50] at 00:00:00 UTC'
+  ];
+
+  const timestamp = formatSyslogDate();
+  const hostname = 'router-core-01';
+  const message = getRandomElement(messages);
+
+  const logLine = `${timestamp} ${hostname} %${message}\n`;
+
+  logStreams.syslog.write(logLine);
+}
+
+function generateSwitchLog() {
+  const messages = [
+    'LINK-3-UPDOWN: Interface GigabitEthernet1/0/1, changed state to up',
+    'LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down',
+    'LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet1/0/1, changed state to up',
+    'SPANTREE-7-PORTDEL_SUCCESS: Port Gi1/0/10 deleted from VLAN 10',
+    'PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/15, putting Gi1/0/15 in err-disable state',
+    'STORM_CONTROL-3-SHUTDOWN: A packet storm was detected on Gi1/0/20',
+    'SW_MATM-4-MACFLAP_NOTIF: Host 0012.3456.789a in vlan 10 is flapping between port Gi1/0/1 and port Gi1/0/2',
+    'PLATFORM_FEP-3-FEP_DUAL_ACTIVE: Dual active recovery mode entered'
+  ];
+
+  const timestamp = formatSyslogDate();
+  const hostname = 'switch-access-01';
+  const message = getRandomElement(messages);
+
+  const logLine = `${timestamp} ${hostname} %${message}\n`;
+
+  logStreams.syslog.write(logLine);
+}
+
+function generateDHCPLog() {
+  const actions = ['DHCPDISCOVER', 'DHCPOFFER', 'DHCPREQUEST', 'DHCPACK', 'DHCPRELEASE'];
+  const macs = [
+    '00:1A:2B:3C:4D:5E',
+    '00:11:22:33:44:55',
+    'AA:BB:CC:DD:EE:FF',
+    '12:34:56:78:90:AB'
+  ];
+
+  const action = getRandomElement(actions);
+  const mac = getRandomElement(macs);
+  const ip = getRandomElement(ipAddresses);
+  const timestamp = formatSyslogDate();
+  const hostname = 'dhcp-server';
+
+  const logLine = `${timestamp} ${hostname} dhcpd: ${action} from ${mac} via eth0: ${ip}\n`;
+
+  logStreams.syslog.write(logLine);
+}
+
+function generateVPNLog() {
+  const messages = [
+    'TLS: Initial packet from [AF_INET]203.0.113.45:1194, sid=12345678 abcdef12',
+    'TLS: Username/Password authentication succeeded for username "user001"',
+    'MULTI: Learn: 10.8.0.6 -> user001/203.0.113.45:1194',
+    'MULTI: primary virtual IP for user001/203.0.113.45:1194: 10.8.0.6',
+    'TLS: Soft reset incoming, client: user001',
+    'event_wait : Interrupted system call (fd=-1,code=4)',
+    'TCP connection established with [AF_INET]203.0.113.45:1194',
+    'Initialization Sequence Completed'
+  ];
+
+  const timestamp = formatSyslogDate();
+  const hostname = 'vpn-gateway';
+  const message = getRandomElement(messages);
+
+  const logLine = `${timestamp} ${hostname} openvpn[${getRandomNumber(1000, 9999)}]: ${message}\n`;
+
+  logStreams.syslog.write(logLine);
+}
+
+// ======================
+// Combined Log Generation
+// ======================
+
 function generateAllLogs() {
-  generateApplicationLogs();
-  generatePerformanceLogs();
-  generateStructuredLogs();
-  generateJobLogs();
+  // Generate Apache logs
+  for (let i = 0; i < getRandomNumber(1, 3); i++) {
+    generateApacheAccessLog();
+  }
+
+  if (Math.random() < 0.3) {
+    generateApacheErrorLog();
+  }
+
+  // Generate Nginx logs
+  for (let i = 0; i < getRandomNumber(1, 3); i++) {
+    generateNginxAccessLog();
+  }
+
+  if (Math.random() < 0.3) {
+    generateNginxErrorLog();
+  }
+
+  // Generate IIS logs
+  for (let i = 0; i < getRandomNumber(1, 3); i++) {
+    generateIISLog();
+  }
+
+  // Generate Syslog entries
+  generateFirewallLog();
+
+  if (Math.random() < 0.5) {
+    generateRouterLog();
+  }
+
+  if (Math.random() < 0.5) {
+    generateSwitchLog();
+  }
+
+  if (Math.random() < 0.3) {
+    generateDHCPLog();
+  }
+
+  if (Math.random() < 0.2) {
+    generateVPNLog();
+  }
+
+  console.log(`[${new Date().toISOString()}] Generated logs for all services`);
 }
 
 // ======================
@@ -356,206 +652,100 @@ function generateAllLogs() {
 
 // Health check
 app.get('/health', (req, res) => {
-  appLogger.info('Health check requested', { endpoint: '/health' });
   res.json({ status: 'healthy', timestamp: new Date().toISOString() });
 });
 
 // Trigger immediate log generation
 app.post('/api/generate-logs', (req, res) => {
-  appLogger.info('Manual log generation triggered', { endpoint: '/api/generate-logs' });
   generateAllLogs();
   res.json({ status: 'success', message: 'Logs generated successfully' });
 });
 
-// Trigger specific scenarios
-app.post('/api/scenarios/:type', (req, res) => {
+// Trigger specific log types
+app.post('/api/generate/:type', (req, res) => {
   const { type } = req.params;
-  const { count = 1 } = req.body;
+  const { count = 10 } = req.body;
 
-  appLogger.info('Scenario triggered', { endpoint: '/api/scenarios', type, count });
-
-  switch (type) {
-    case 'error':
-      for (let i = 0; i < count; i++) {
-        const errorMessage = getRandomElement(errorMessages);
-        appLogger.error(`Simulated error scenario: ${errorMessage}`, {
-          userId: getRandomElement(userIds),
-          operation: getRandomElement(operations),
-          error: errorMessage,
-          scenario: 'triggered'
-        });
-        plainTextLogger.error(`Simulated error: ${errorMessage}`);
+  try {
+    for (let i = 0; i < count; i++) {
+      switch (type) {
+        case 'apache-access':
+          generateApacheAccessLog();
+          break;
+        case 'apache-error':
+          generateApacheErrorLog();
+          break;
+        case 'nginx-access':
+          generateNginxAccessLog();
+          break;
+        case 'nginx-error':
+          generateNginxErrorLog();
+          break;
+        case 'iis':
+          generateIISLog();
+          break;
+        case 'firewall':
+          generateFirewallLog();
+          break;
+        case 'router':
+          generateRouterLog();
+          break;
+        case 'switch':
+          generateSwitchLog();
+          break;
+        case 'dhcp':
+          generateDHCPLog();
+          break;
+        case 'vpn':
+          generateVPNLog();
+          break;
+        default:
+          return res.status(400).json({ status: 'error', message: 'Unknown log type' });
       }
-      res.json({ status: 'success', message: `Generated ${count} error logs` });
-      break;
-
-    case 'warning':
-      for (let i = 0; i < count; i++) {
-        appLogger.warn('Simulated warning scenario: High resource usage', {
-          userId: getRandomElement(userIds),
-          cpuUsage: getRandomNumber(80, 99),
-          memoryUsage: getRandomNumber(80, 99),
-          scenario: 'triggered'
-        });
-        plainTextLogger.warn('High resource usage detected');
-      }
-      res.json({ status: 'success', message: `Generated ${count} warning logs` });
-      break;
-
-    case 'performance':
-      for (let i = 0; i < count; i++) {
-        generatePerformanceLogs();
-      }
-      res.json({ status: 'success', message: `Generated ${count} performance logs` });
-      break;
-
-    case 'business-event':
-      for (let i = 0; i < count; i++) {
-        generateStructuredLogs();
-      }
-      res.json({ status: 'success', message: `Generated ${count} business event logs` });
-      break;
-
-    case 'job':
-      const jobIds = [];
-      for (let i = 0; i < count; i++) {
-        jobCounter++;
-        const jobId = `job_${Date.now()}_${String(jobCounter).padStart(4, '0')}`;
-        const jobType = getRandomElement(jobTypes);
-        jobIds.push(jobId);
-
-        rotateJobLogs();
-        simulateJob(jobId, jobType);
-        appLogger.info('Manual job triggered', { jobId, jobType });
-      }
-      res.json({
-        status: 'success',
-        message: `Created ${count} job(s)`,
-        jobIds
-      });
-      break;
-
-    default:
-      appLogger.warn('Unknown scenario type requested', { type });
-      res.status(400).json({ status: 'error', message: 'Unknown scenario type' });
+    }
+    res.json({ status: 'success', message: `Generated ${count} ${type} log entries` });
+  } catch (error) {
+    res.status(500).json({ status: 'error', message: error.message });
   }
-});
-
-// Simulate slow endpoint (for trace testing)
-app.get('/api/slow-operation', async (req, res) => {
-  const startTime = Date.now();
-  const delay = req.query.delay || 2000;
-
-  appLogger.info('Slow operation started', { endpoint: '/api/slow-operation', delay });
-
-  await new Promise(resolve => setTimeout(resolve, parseInt(delay)));
-
-  const duration = Date.now() - startTime;
-  appLogger.info('Slow operation completed', { endpoint: '/api/slow-operation', duration });
-
-  res.json({
-    status: 'success',
-    message: 'Operation completed',
-    duration: `${duration}ms`
-  });
-});
-
-// Simulate database operation (for trace testing)
-app.get('/api/database-query', async (req, res) => {
-  const startTime = Date.now();
-
-  appLogger.info('Database query initiated', { endpoint: '/api/database-query' });
-
-  // Simulate database query time
-  await new Promise(resolve => setTimeout(resolve, getRandomNumber(100, 500)));
-
-  const shouldFail = Math.random() < 0.1; // 10% failure rate
-
-  if (shouldFail) {
-    const duration = Date.now() - startTime;
-    appLogger.error('Database query failed', {
-      endpoint: '/api/database-query',
-      duration,
-      error: 'Connection timeout'
-    });
-    res.status(500).json({ status: 'error', message: 'Database query failed' });
-  } else {
-    const duration = Date.now() - startTime;
-    appLogger.info('Database query completed', {
-      endpoint: '/api/database-query',
-      duration,
-      rowsReturned: getRandomNumber(1, 100)
-    });
-    res.json({
-      status: 'success',
-      data: { recordCount: getRandomNumber(1, 100) },
-      duration: `${duration}ms`
-    });
-  }
-});
-
-// Chain of operations (for distributed trace testing)
-app.get('/api/complex-operation', async (req, res) => {
-  const operationId = `op_${Date.now()}`;
-
-  appLogger.info('Complex operation started', { endpoint: '/api/complex-operation', operationId });
-
-  // Step 1: Validate
-  await new Promise(resolve => setTimeout(resolve, 100));
-  appLogger.info('Validation completed', { operationId, step: 1 });
-
-  // Step 2: Process
-  await new Promise(resolve => setTimeout(resolve, 300));
-  appLogger.info('Processing completed', { operationId, step: 2 });
-
-  // Step 3: Store
-  await new Promise(resolve => setTimeout(resolve, 200));
-  appLogger.info('Storage completed', { operationId, step: 3 });
-
-  // Step 4: Notify
-  await new Promise(resolve => setTimeout(resolve, 150));
-  appLogger.info('Notification sent', { operationId, step: 4 });
-
-  appLogger.info('Complex operation completed', { endpoint: '/api/complex-operation', operationId });
-
-  res.json({
-    status: 'success',
-    operationId,
-    steps: 4
-  });
 });
 
 // Get log statistics
 app.get('/api/stats', (req, res) => {
-  const logFiles = fs.readdirSync(logsDir)
-    .filter(f => !fs.statSync(path.join(logsDir, f)).isDirectory())
-    .map(file => ({
-      name: file,
-      size: fs.statSync(path.join(logsDir, file)).size,
-      modified: fs.statSync(path.join(logsDir, file)).mtime
-    }));
-
-  const jobLogFiles = fs.readdirSync(jobLogsDir).map(file => ({
-    name: file,
-    size: fs.statSync(path.join(jobLogsDir, file)).size,
-    modified: fs.statSync(path.join(jobLogsDir, file)).mtime
-  }));
-
   const stats = {
     timestamp: new Date().toISOString(),
     logsDirectory: logsDir,
-    jobLogsDirectory: jobLogsDir,
-    intervalMinutes: 1,
-    availableScenarios: ['error', 'warning', 'performance', 'business-event', 'job'],
-    logFiles,
-    jobLogs: {
-      directory: 'logs/jobs/',
-      count: jobLogFiles.length,
-      maxFiles: MAX_JOB_LOG_FILES,
-      files: jobLogFiles
+    logTypes: {
+      apache: {
+        access: path.join(logDirs.apache, 'access.log'),
+        error: path.join(logDirs.apache, 'error.log')
+      },
+      nginx: {
+        access: path.join(logDirs.nginx, 'access.log'),
+        error: path.join(logDirs.nginx, 'error.log')
+      },
+      iis: {
+        access: path.join(logDirs.iis, 'u_ex' + getIISDateString() + '.log')
+      },
+      syslog: {
+        messages: path.join(logDirs.syslog, 'messages.log')
+      }
     },
-    jobCounter
+    availableGenerators: [
+      'apache-access', 'apache-error', 'nginx-access', 'nginx-error',
+      'iis', 'firewall', 'router', 'switch', 'dhcp', 'vpn'
+    ],
+    intervalSeconds: 30
   };
+
+  // Add file sizes if files exist
+  Object.keys(stats.logTypes).forEach(service => {
+    Object.keys(stats.logTypes[service]).forEach(type => {
+      const filePath = stats.logTypes[service][type];
+      if (fs.existsSync(filePath)) {
+        stats.logTypes[service][type + 'Size'] = fs.statSync(filePath).size;
+      }
+    });
+  });
 
   res.json(stats);
 });
@@ -564,8 +754,8 @@ app.get('/api/stats', (req, res) => {
 // Scheduled Log Generation
 // ======================
 
-// Generate logs every 1 minute
-const LOG_INTERVAL = 60000; // 1 minute in milliseconds
+// Generate logs every 30 seconds
+const LOG_INTERVAL = 30000;
 
 setInterval(() => {
   generateAllLogs();
@@ -573,11 +763,7 @@ setInterval(() => {
 
 // Initial log generation on startup
 setTimeout(() => {
-  appLogger.info('Log generation service started', {
-    port: PORT,
-    logInterval: `${LOG_INTERVAL / 1000} seconds`,
-    logsDirectory: logsDir
-  });
+  console.log('Starting initial log generation...');
   generateAllLogs();
 }, 2000);
 
@@ -587,37 +773,37 @@ setTimeout(() => {
 
 app.listen(PORT, () => {
   console.log(`========================================`);
-  console.log(`Dynatrace Log Demo Application Started`);
+  console.log(`Dynatrace Web Server & Syslog Demo`);
   console.log(`========================================`);
   console.log(`Server running on port ${PORT}`);
   console.log(`Logs directory: ${logsDir}`);
-  console.log(`Job logs directory: ${jobLogsDir}`);
   console.log(`Log generation interval: Every ${LOG_INTERVAL / 1000} seconds`);
-  console.log(`Max job log files: ${MAX_JOB_LOG_FILES}`);
+  console.log(`\nGenerating logs for:`);
+  console.log(`  - Apache HTTP Server (access & error logs)`);
+  console.log(`  - Nginx (access & error logs)`);
+  console.log(`  - IIS (W3C format)`);
+  console.log(`  - Syslog (firewall, router, switch, DHCP, VPN)`);
   console.log(`\nAvailable endpoints:`);
   console.log(`  GET  /health`);
   console.log(`  POST /api/generate-logs`);
-  console.log(`  POST /api/scenarios/:type (error, warning, performance, business-event, job)`);
-  console.log(`  GET  /api/slow-operation`);
-  console.log(`  GET  /api/database-query`);
-  console.log(`  GET  /api/complex-operation`);
+  console.log(`  POST /api/generate/:type (apache-access, apache-error, nginx-access, nginx-error, iis, firewall, router, switch, dhcp, vpn)`);
   console.log(`  GET  /api/stats`);
   console.log(`========================================\n`);
-
-  appLogger.info('Application started successfully', {
-    port: PORT,
-    nodeVersion: process.version,
-    platform: process.platform
-  });
 });
 
 // Graceful shutdown
 process.on('SIGTERM', () => {
-  appLogger.info('SIGTERM received, shutting down gracefully');
+  console.log('SIGTERM received, shutting down gracefully');
+  Object.values(logStreams).forEach(stream => {
+    if (stream) stream.end();
+  });
   process.exit(0);
 });
 
 process.on('SIGINT', () => {
-  appLogger.info('SIGINT received, shutting down gracefully');
+  console.log('SIGINT received, shutting down gracefully');
+  Object.values(logStreams).forEach(stream => {
+    if (stream) stream.end();
+  });
   process.exit(0);
 });

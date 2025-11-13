@@ -1,7 +1,7 @@
 {
-  "name": "dynatrace-log-demo-app",
+  "name": "dynatrace-log-demo-webserver-syslog",
   "version": "1.0.0",
-  "description": "Node.js application for demonstrating Dynatrace log monitoring with continuous log generation",
+  "description": "Node.js application for generating Apache, Nginx, IIS, and Syslog logs for Dynatrace demos",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -11,13 +11,16 @@
     "dynatrace",
     "logging",
     "monitoring",
-    "demo"
+    "demo",
+    "apache",
+    "nginx",
+    "iis",
+    "syslog"
   ],
   "author": "",
   "license": "MIT",
   "dependencies": {
     "express": "^4.18.2",
-    "winston": "^3.11.0",
-    "morgan": "^1.10.0"
+    "winston": "^3.11.0"
   }
 }

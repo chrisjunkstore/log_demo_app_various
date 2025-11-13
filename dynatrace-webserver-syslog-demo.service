@@ -1,17 +1,17 @@
 [Unit]
-Description=Dynatrace Log Demo Application
+Description=Dynatrace Web Server and Syslog Log Generator
 After=network.target
 
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/opt/dynatrace-log-demo
-ExecStart=/usr/bin/node /opt/dynatrace-log-demo/server.js
+WorkingDirectory=/opt/dynatrace-webserver-syslog-demo
+ExecStart=/usr/bin/node /opt/dynatrace-webserver-syslog-demo/server.js
 Restart=always
 RestartSec=10
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=dynatrace-log-demo
+SyslogIdentifier=dynatrace-webserver-syslog
 
 Environment=NODE_ENV=production
 Environment=PORT=3000

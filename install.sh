@@ -3,7 +3,7 @@
 set -e
 
 echo "=========================================="
-echo "Dynatrace Log Demo Application Installer"
+echo "Dynatrace Web Server & Syslog Log Generator Installer"
 echo "=========================================="
 echo ""
 
@@ -14,7 +14,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # Variables
-APP_NAME="dynatrace-log-demo"
+APP_NAME="dynatrace-webserver-syslog-demo"
 INSTALL_DIR="/opt/$APP_NAME"
 SERVICE_FILE="$APP_NAME.service"
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
